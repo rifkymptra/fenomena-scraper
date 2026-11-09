@@ -7,6 +7,7 @@ from google import genai
 from scrapers.infogarut import scrape as infogarut
 from scrapers.antara import scrape as antara
 from scrapers.detik import scrape as detik
+from scrapers.garutkab import scrape as garutkab
 
 # --- KREDENSIAL ---
 SUPABASE_URL = os.environ.get("SUPABASE_URL")
@@ -85,6 +86,7 @@ def main():
     berita.extend(infogarut(daftar_keyword, url_existing))
     berita.extend(antara(daftar_keyword, url_existing))
     berita.extend(detik(daftar_keyword, url_existing))
+    berita.extend(garutkab(daftar_keyword, url_existing))
 
     if not berita:
         print("Tidak ada berita baru yang relevan hari ini.")

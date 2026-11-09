@@ -1,14 +1,14 @@
 import json
 import re
+import time
 import requests
 import trafilatura
-
-from bs4 import BeautifulSoup
-from urllib.parse import urljoin
+from datetime import datetime
 
 from utils import summarize, keyword
 
-BASE = "https://www.garutkab.go.id/berita"
+BASE_API = "https://api.garutkab.go.id/api/news"
+WEB_URL = "https://www.garutkab.go.id/berita/"
 
 HEADERS = {
     "User-Agent": (
@@ -34,128 +34,136 @@ MONTH = {
 }
 
 
-def parse_date(html: str) -> str:
+def parse_date(text: str) -> str:
     """
     Mengubah:
     Kamis, 20 Februari 2025
     menjadi:
     2025-02-20
     """
+    if not text:
+        return ""
 
     pattern = (
-        r"(Senin|Selasa|Rabu|Kamis|Jumat|Sabtu|Minggu),\s*"
-        r"(\d{1,2})\s*"
-        r"(Januari|Februari|Maret|April|Mei|Juni|Juli|Agustus|September|Oktober|November|Desember)\s*"
+        r"(?:Senin|Selasa|Rabu|Kamis|Jumat|Sabtu|Minggu)?,?\s*"
+        r"(\d{1,2})\s+"
+        r"(Januari|Februari|Maret|April|Mei|Juni|Juli|Agustus|September|Oktober|November|Desember)\s+"
         r"(\d{4})"
     )
 
-    m = re.search(pattern, html)
-
+    m = re.search(pattern, text)
     if not m:
         return ""
 
-    _, hari, bulan, tahun = m.groups()
-
+    hari, bulan, tahun = m.groups()
     return f"{tahun}-{MONTH[bulan]}-{int(hari):02d}"
 
 
-def get_title(soup):
-
-    # cari h1 dulu
-    h = soup.find("h1")
-    if h:
-        return h.get_text(" ", strip=True)
-
-    # kalau tidak ada, cari h2
-    h = soup.find("h2")
-    if h:
-        return h.get_text(" ", strip=True)
-
-    # fallback
-    return ""
-
-
 def scrape(daftar_keyword, url_existing):
-
     hasil = []
     visited = set()
+    page = 1
+    stop_scraping = False
 
-    homepage = requests.get(BASE, headers=HEADERS, timeout=30)
-
-    soup = BeautifulSoup(homepage.text, "html.parser")
-
-    for a in soup.find_all("a", href=True):
-
-        href = a["href"]
-
-        if href in url_existing:
-            continue
-
-        if "/berita/" not in href:
-            continue
-
-        url = urljoin(BASE, href)
-
-        if url in visited:
-            continue
-
-        visited.add(url)
+    while not stop_scraping:
+        print(f"Mengambil Garutkab halaman {page}...")
+        url_api = f"{BASE_API}?page={page}"
 
         try:
+            r = requests.get(url_api, headers=HEADERS, timeout=30)
+            if r.status_code != 200:
+                print(f"API Garutkab error dengan status: {r.status_code}")
+                break
 
-            response = requests.get(
-                url,
-                headers=HEADERS,
-                timeout=30
-            )
+            data_json = r.json()
+            items = data_json.get("data", [])
 
-            html = response.text
+            if not items:
+                print("Sudah tidak ada artikel Garutkab. Berhenti.")
+                break
 
-            soup_detail = BeautifulSoup(html, "html.parser")
+            for item in items:
+                slug = item.get("slug", "")
+                if not slug:
+                    continue
 
-            judul = get_title(soup_detail)
+                href = f"{WEB_URL}{slug}"
 
-            tanggal = parse_date(html)
+                if href in url_existing or href in visited:
+                    continue
+                visited.add(href)
 
-            downloaded = trafilatura.fetch_url(url)
+                tanggal_str = parse_date(item.get("created", ""))
 
-            if downloaded is None:
-                continue
+                # Cek batas waktu (1 April 2026) lebih awal dari metadata API
+                if tanggal_str:
+                    try:
+                        date_obj = datetime.strptime(tanggal_str, "%Y-%m-%d")
+                        if date_obj < datetime(2026, 4, 1):
+                            stop_scraping = True
+                            print(f"\nBatas waktu (April 2026) tercapai pada artikel tgl {tanggal_str}. Selesai.")
+                            break
+                    except ValueError:
+                        pass
 
-            extracted = trafilatura.extract(
-                downloaded,
-                output_format="json",
-                with_metadata=True,
-            )
+                downloaded = trafilatura.fetch_url(href)
+                if downloaded is None:
+                    resp_detail = requests.get(href, headers=HEADERS, timeout=30)
+                    if resp_detail.status_code == 200:
+                        downloaded = resp_detail.text
+                    else:
+                        continue
 
-            if extracted is None:
-                continue
+                extracted = trafilatura.extract(
+                    downloaded,
+                    output_format="json",
+                    with_metadata=True,
+                )
 
-            data = json.loads(extracted)
+                if extracted is None:
+                    continue
 
-            isi = data.get("text", "")
+                art_data = json.loads(extracted)
+                isi = art_data.get("text", "")
+                judul = item.get("title") or art_data.get("title", "")
 
-            kw = keyword(isi, daftar_keyword)
-            if not kw:
-                continue
+                if not tanggal_str:
+                    tanggal_str = parse_date(downloaded) or art_data.get("date", "")
+                    if tanggal_str:
+                        try:
+                            date_obj = datetime.strptime(tanggal_str[:10], "%Y-%m-%d")
+                            if date_obj < datetime(2026, 4, 1):
+                                stop_scraping = True
+                                print(f"\nBatas waktu (April 2026) tercapai pada artikel tgl {tanggal_str}. Selesai.")
+                                break
+                        except ValueError:
+                            pass
 
-            hasil.append(
-                {
-                    "tanggal": tanggal,
-                    "url": url,
-                    "judul_berita": judul,
-                    "isi_berita": isi,
-                    "ringkasan": summarize(isi),
-                    "keyword_ekonomi": kw,
-                    "sumber": "Garutkab",
-                }
-            )
+                kw = keyword(isi, daftar_keyword)
+                if not kw:
+                    continue
 
-            print(f"✓ {judul}")
+                hasil.append(
+                    {
+                        "tanggal": tanggal_str[:10] if tanggal_str else "",
+                        "url": href,
+                        "judul_berita": judul,
+                        "isi_berita": isi,
+                        "ringkasan": summarize(isi),
+                        "keyword_ekonomi": kw,
+                        "sumber": "Garutkab",
+                    }
+                )
+                print(f"✓ Dapat [{tanggal_str}]: {judul[:50]}...")
 
         except Exception as e:
+            print(f"Gagal memproses Garutkab halaman {page}: {e}")
+            break
 
-            print(f"Gagal: {url}")
-            print(e)
+        if stop_scraping:
+            break
+
+        page += 1
+        time.sleep(1)
 
     return hasil
