@@ -10,6 +10,7 @@ from scrapers.antara import scrape as antara
 from scrapers.detik import scrape as detik
 from scrapers.garutkab import scrape as garutkab
 from scrapers.okezone import scrape as okezone
+from scrapers.radargarut import scrape as radargarut
 from utils import get_cutoff_date
 
 # --- KREDENSIAL ---
@@ -61,14 +62,28 @@ def ambil_semua_url_existing():
 def simpan_ke_supabase(daftar_artikel):
     """Menyimpan daftar artikel ke Supabase dan mengembalikan jumlah yang berhasil masuk."""
     berhasil = 0
+    warned_missing_col = False
     for item in daftar_artikel:
         try:
             supabase.table("fenomena_ekonomi").insert(item).execute()
             berhasil += 1
         except Exception as e:
             msg = str(e)
-            if "duplicate key" not in msg.lower() and "23505" not in msg:
-                print(f"  ! Gagal simpan ({item.get('url', '')[:50]}): {msg[:120]}")
+            # Jaring pengaman jika kolom is_analyzed belum dibuat di Supabase
+            if "is_analyzed" in msg and "is_analyzed" in item:
+                if not warned_missing_col:
+                    print("  ! Peringatan: Kolom 'is_analyzed' belum ada di Supabase, menyimpan tanpa field tersebut.", flush=True)
+                    warned_missing_col = True
+                try:
+                    item_fallback = {k: v for k, v in item.items() if k != "is_analyzed"}
+                    supabase.table("fenomena_ekonomi").insert(item_fallback).execute()
+                    berhasil += 1
+                except Exception as e2:
+                    msg2 = str(e2)
+                    if "duplicate key" not in msg2.lower() and "23505" not in msg2:
+                        print(f"  ! Gagal simpan ({item.get('url', '')[:50]}): {msg2[:120]}", flush=True)
+            elif "duplicate key" not in msg.lower() and "23505" not in msg:
+                print(f"  ! Gagal simpan ({item.get('url', '')[:50]}): {msg[:120]}", flush=True)
     return berhasil
 
 
@@ -146,6 +161,7 @@ def main():
     berita.extend(detik(daftar_keyword, url_existing))
     berita.extend(garutkab(daftar_keyword, url_existing))
     berita.extend(okezone(daftar_keyword, url_existing))
+    berita.extend(radargarut(daftar_keyword, url_existing))
 
     if not berita:
         print("Tidak ada berita baru yang relevan hari ini.")
@@ -187,6 +203,7 @@ def main():
                                 artikel = chunk[idx]
                                 artikel['ringkasan'] = hasil.get('ringkasan', artikel.get('ringkasan', ''))
                                 artikel['sentimen'] = hasil.get('sentimen', 'Netral')
+                                artikel['is_analyzed'] = True
                                 batch_siap_simpan.append(artikel)
                                 print(f"  ✓ Lolos [{model_name}] | Sentimen {artikel['sentimen']}: {artikel['judul_berita'][:40]}...", flush=True)
                             else:
@@ -206,9 +223,10 @@ def main():
                 break
 
         if not berhasil:
-            print("Semua model gagal memproses batch ini. Menyimpan sisa berita secara mentah (sentimen Netral)...", flush=True)
+            print("Semua model gagal memproses batch ini. Menyimpan sisa berita secara mentah (sentimen Netral, is_analyzed=False)...", flush=True)
             for artikel in chunk:
                 artikel['sentimen'] = 'Netral'
+                artikel['is_analyzed'] = False
                 batch_siap_simpan.append(artikel)
 
         # 5. SIMPAN LANGSUNG PER BATCH KE DATABASE (INCREMENTAL SAVE)

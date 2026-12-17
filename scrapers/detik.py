@@ -2,6 +2,8 @@ import json
 import re
 import time
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 import trafilatura
 from bs4 import BeautifulSoup
 from datetime import datetime
@@ -19,6 +21,38 @@ MONTH = {
     "Jun": "06", "Jul": "07", "Agu": "08", "Sep": "09",
     "Okt": "10", "Nov": "11", "Des": "12"
 }
+
+
+def build_session(headers):
+    """Membuat requests.Session dengan auto-retry untuk error koneksi & 5xx."""
+    session = requests.Session()
+    session.headers.update(headers)
+    retry = Retry(
+        total=3,
+        connect=3,
+        read=2,
+        backoff_factor=2,
+        status_forcelist=[429, 500, 502, 503, 504],
+        allowed_methods=["GET"],
+    )
+    adapter = HTTPAdapter(max_retries=retry)
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+    return session
+
+
+def fetch_page(session, url, timeout=25, retries=2):
+    """Mengambil halaman dengan retry tambahan untuk menangani timeout sementara."""
+    for attempt in range(retries + 1):
+        try:
+            return session.get(url, timeout=timeout)
+        except requests.exceptions.RequestException as e:
+            if attempt < retries:
+                wait_sec = (attempt + 1) * 3
+                print(f"  ! Timeout/error Detik ({type(e).__name__}), coba ulang {attempt + 1}/{retries} dalam {wait_sec}d...")
+                time.sleep(wait_sec)
+            else:
+                raise
 
 
 def parse_date_detik(html_text):
@@ -44,8 +78,10 @@ def scrape(daftar_keyword, url_existing):
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
             "AppleWebKit/537.36 (KHTML, like Gecko) "
             "Chrome/138.0 Safari/537.36"
-        )
+        ),
+        "Accept-Language": "id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7",
     }
+    session = build_session(HEADERS)
 
     while not stop_scraping and page <= MAX_PAGES:
         print(f"Mengambil Detik halaman {page}...")
@@ -54,7 +90,7 @@ def scrape(daftar_keyword, url_existing):
         url_tag = f"https://www.detik.com/tag/garut/?sortby=time&page={page}"
 
         try:
-            r = requests.get(url_tag, headers=HEADERS, timeout=30)
+            r = fetch_page(session, url_tag, timeout=25, retries=2)
 
             if r.status_code != 200:
                 print(f"Berhenti: Status {r.status_code}")
@@ -109,6 +145,13 @@ def scrape(daftar_keyword, url_existing):
                 time.sleep(1)
 
                 downloaded = trafilatura.fetch_url(url)
+                if downloaded is None:
+                    try:
+                        resp_art = fetch_page(session, url, timeout=20, retries=1)
+                        if resp_art.status_code == 200:
+                            downloaded = resp_art.text
+                    except requests.exceptions.RequestException:
+                        downloaded = None
                 if downloaded is None:
                     continue
 
