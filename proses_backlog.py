@@ -44,7 +44,7 @@ def proses_borongan(chunk_berita, teks_keyword):
 
     try:
         response = ai_client.models.generate_content(
-            model='gemini-3.8-flash',  # Gunakan model terbaru
+            model='gemini-3.6-flash',  # Model utama yang stabil di Free Tier
             contents=prompt,
             config=types.GenerateContentConfig(
                 response_mime_type="application/json",

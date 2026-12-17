@@ -21,10 +21,13 @@ if not SUPABASE_URL or not SUPABASE_KEY or not GEMINI_API_KEY:
     raise ValueError("Kredensial Supabase atau Gemini tidak ditemukan!")
 
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
-ai_client = genai.Client(api_key=GEMINI_API_KEY)
+ai_client = genai.Client(
+    api_key=GEMINI_API_KEY,
+    http_options=types.HttpOptions(timeout=90_000),  # 90 detik agar tidak pernah hang
+)
 
-# Model utama terbaru (Free Tier) + fallback jika kuota harian model utama habis
-MODEL_CANDIDATES = ["gemini-3.8-flash", "gemini-3.6-flash"]
+# Model utama paling stabil di Free Tier + fallback berlapis
+MODEL_CANDIDATES = ["gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash"]
 
 
 def ambil_semua_url_existing():
@@ -96,19 +99,22 @@ def analisis_batch(chunk_berita, teks_keyword, model_name="gemini-3.8-flash"):
     """
 
     try:
+        config_kwargs = {"response_mime_type": "application/json"}
+        if hasattr(types, "ThinkingConfig"):
+            config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level="minimal")
+
         response = ai_client.models.generate_content(
             model=model_name,
             contents=prompt,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-            ),
+            config=types.GenerateContentConfig(**config_kwargs),
         )
         result_text = (response.text or "").replace("```json", "").replace("```", "").strip()
         parsed = json.loads(result_text)
-        return parsed if isinstance(parsed, list) else []
+        return (parsed if isinstance(parsed, list) else []), ""
     except Exception as e:
-        print(f"Error AI ({model_name}): {e}")
-        return []
+        err_msg = str(e)
+        print(f"Error AI ({model_name}): {err_msg}", flush=True)
+        return [], err_msg
 
 
 def main():
@@ -156,20 +162,21 @@ def main():
         return
 
     # 4. FASE KECERDASAN BUATAN (AI BATCHING) + SIMPAN PER BATCH
-    print(f"\nMemproses {len(berita_mentah)} berita baru dengan AI...")
-    batch_size = 15
+    print(f"\nMemproses {len(berita_mentah)} berita baru dengan AI...", flush=True)
+    batch_size = 10
     total_berita_masuk = 0
 
     for i in range(0, len(berita_mentah), batch_size):
         chunk = berita_mentah[i:i + batch_size]
-        print(f"\nMengirim Batch {i+1} sampai {i+len(chunk)} ke Gemini...")
+        print(f"\nMengirim Batch {i+1} sampai {i+len(chunk)} ke Gemini...", flush=True)
 
         berhasil = False
         batch_siap_simpan = []
 
         for model_name in MODEL_CANDIDATES:
             for percobaan in range(2):
-                hasil_ai = analisis_batch(chunk, teks_keyword, model_name=model_name)
+                print(f"  -> Mencoba model {model_name} (Percobaan {percobaan+1}/2)...", flush=True)
+                hasil_ai, err_msg = analisis_batch(chunk, teks_keyword, model_name=model_name)
 
                 if hasil_ai:
                     berhasil = True
@@ -181,20 +188,25 @@ def main():
                                 artikel['ringkasan'] = hasil.get('ringkasan', artikel.get('ringkasan', ''))
                                 artikel['sentimen'] = hasil.get('sentimen', 'Netral')
                                 batch_siap_simpan.append(artikel)
-                                print(f"  ✓ Lolos [{model_name}] | Sentimen {artikel['sentimen']}: {artikel['judul_berita'][:40]}...")
+                                print(f"  ✓ Lolos [{model_name}] | Sentimen {artikel['sentimen']}: {artikel['judul_berita'][:40]}...", flush=True)
                             else:
-                                print("  x Dibuang (Konteks tidak relevan)")
+                                print("  x Dibuang (Konteks tidak relevan)", flush=True)
                     break
                 else:
-                    tunggu = 30 if percobaan == 0 else 45
-                    print(f"Gagal dengan {model_name} (Percobaan {percobaan+1}/2). Menunggu {tunggu} detik...")
+                    # Jika 503 (server sibuk) atau 404 (model tidak tersedia), langsung pindah model cadangan
+                    if "503" in err_msg or "UNAVAILABLE" in err_msg or "404" in err_msg:
+                        print(f"  ! {model_name} sedang sibuk/tidak tersedia, pindah ke model cadangan dalam 5 detik...", flush=True)
+                        time.sleep(5)
+                        break
+                    tunggu = 20 if percobaan == 0 else 30
+                    print(f"  ! Gagal dengan {model_name} (Percobaan {percobaan+1}/2). Menunggu {tunggu} detik...", flush=True)
                     time.sleep(tunggu)
 
             if berhasil:
                 break
 
         if not berhasil:
-            print("Semua model gagal memproses batch ini. Menyimpan sisa berita secara mentah (sentimen Netral)...")
+            print("Semua model gagal memproses batch ini. Menyimpan sisa berita secara mentah (sentimen Netral)...", flush=True)
             for artikel in chunk:
                 artikel['sentimen'] = 'Netral'
                 batch_siap_simpan.append(artikel)
@@ -203,12 +215,12 @@ def main():
         if batch_siap_simpan:
             masuk = simpan_ke_supabase(batch_siap_simpan)
             total_berita_masuk += masuk
-            print(f"--> Tersimpan {masuk}/{len(batch_siap_simpan)} berita dari batch ini ke Supabase.")
+            print(f"--> Tersimpan {masuk}/{len(batch_siap_simpan)} berita dari batch ini ke Supabase.", flush=True)
 
         # Pendinginan ringan antar batch agar aman dari limit RPM Free Tier
         if i + batch_size < len(berita_mentah):
-            print("Istirahat 15 detik sebelum batch berikutnya...")
-            time.sleep(15)
+            print("Istirahat 10 detik sebelum batch berikutnya...", flush=True)
+            time.sleep(10)
 
     print(f"\nSelesai! Total berhasil disimpan: {total_berita_masuk} berita siap diekspor untuk penyusunan PDRB!")
 
