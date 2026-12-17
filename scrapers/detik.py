@@ -6,7 +6,9 @@ import trafilatura
 from bs4 import BeautifulSoup
 from datetime import datetime
 
-from utils import summarize, keyword
+from utils import summarize, keyword, get_cutoff_date
+
+MAX_PAGES = 30
 
 # Menambahkan format singkatan bulan khas Detikcom
 MONTH = {
@@ -14,9 +16,10 @@ MONTH = {
     "Mei": "05", "Juni": "06", "Juli": "07", "Agustus": "08",
     "September": "09", "Oktober": "10", "November": "11", "Desember": "12",
     "Jan": "01", "Feb": "02", "Mar": "03", "Apr": "04",
-    "Jun": "06", "Jul": "07", "Agu": "08", "Sep": "09", 
+    "Jun": "06", "Jul": "07", "Agu": "08", "Sep": "09",
     "Okt": "10", "Nov": "11", "Des": "12"
 }
+
 
 def parse_date_detik(html_text):
     """Mengekstrak tanggal dari HTML Detik dengan antisipasi singkatan bulan."""
@@ -27,11 +30,14 @@ def parse_date_detik(html_text):
         return f"{tahun}-{MONTH[bulan]}-{int(hari):02d}"
     return ""
 
+
 def scrape(daftar_keyword, url_existing):
     hasil = []
     visited = set()
     page = 1
     stop_scraping = False
+    cutoff_date = get_cutoff_date()
+    consecutive_existing_pages = 0
 
     HEADERS = {
         "User-Agent": (
@@ -41,56 +47,66 @@ def scrape(daftar_keyword, url_existing):
         )
     }
 
-    while not stop_scraping:
+    while not stop_scraping and page <= MAX_PAGES:
         print(f"Mengambil Detik halaman {page}...")
-        
+
         # Paginasi sesuai parameter yang kamu temukan
         url_tag = f"https://www.detik.com/tag/garut/?sortby=time&page={page}"
 
         try:
             r = requests.get(url_tag, headers=HEADERS, timeout=30)
-            
+
             if r.status_code != 200:
                 print(f"Berhenti: Status {r.status_code}")
                 break
-                
+
             soup = BeautifulSoup(r.text, "html.parser")
-            
+
+            all_article_links = []
             links = []
-            
+
             # Detik biasanya membungkus daftar berita dalam tag <article>
             for article in soup.find_all("article"):
                 a_tag = article.find("a", href=True)
                 if a_tag:
                     href = a_tag["href"]
-                    # Pastikan hanya mengambil link internal detik
-                    if href not in visited and "detik.com" in href:
-                        links.append(href)
-                        visited.add(href)
-            
+                    if "detik.com" in href:
+                        all_article_links.append(href)
+                        if href not in url_existing and href not in visited:
+                            links.append(href)
+                            visited.add(href)
+
             # Fallback jika struktur <article> tidak ada, cari ciri khas URL Detik (-d-123456)
-            if not links:
+            if not all_article_links:
                 for a in soup.find_all("a", href=True):
                     href = a["href"]
+                    if "-d-" in href and "/tag/" not in href:
+                        all_article_links.append(href)
+                        if href not in url_existing and href not in visited:
+                            links.append(href)
+                            visited.add(href)
 
-                    if href in url_existing:
-                        continue
-                    if href not in visited and "-d-" in href and "/tag/" not in href:
-                        links.append(href)
-                        visited.add(href)
-
-            links = list(set(links))
-            
-            if not links:
-                print("Tidak ada tautan berita baru di halaman ini. Selesai.")
+            if not all_article_links:
+                print("Tidak ada tautan berita di halaman ini. Selesai.")
                 break
+
+            if not links:
+                consecutive_existing_pages += 1
+                if consecutive_existing_pages >= 3:
+                    print("3 halaman Detik berturut-turut sudah ada di database. Berhenti.")
+                    break
+                page += 1
+                time.sleep(1)
+                continue
+            else:
+                consecutive_existing_pages = 0
 
             artikel_lama_di_halaman_ini = 0
             artikel_ekonomi_didapat = 0
 
             for url in links:
                 # Jeda 1 detik agar tidak diblokir server Detik
-                time.sleep(1) 
+                time.sleep(1)
 
                 downloaded = trafilatura.fetch_url(url)
                 if downloaded is None:
@@ -109,24 +125,24 @@ def scrape(daftar_keyword, url_existing):
 
                 art_data = json.loads(extracted)
                 text = art_data.get("text", "")
-                
+
                 if not tanggal_str:
-                    tanggal_str = art_data.get("date", "") 
-                
+                    tanggal_str = art_data.get("date", "")
+
                 # Cek batas waktu
                 if tanggal_str:
                     try:
                         date_obj = datetime.strptime(tanggal_str[:10], "%Y-%m-%d")
-                        if date_obj < datetime(2026, 4, 1):
+                        if date_obj < cutoff_date:
                             artikel_lama_di_halaman_ini += 1
-                            continue 
+                            continue
                     except ValueError:
                         pass
-                
+
                 # Filter Keyword Ekonomi
                 kw = keyword(text, daftar_keyword)
                 if not kw:
-                    continue 
+                    continue
 
                 artikel_ekonomi_didapat += 1
                 hasil.append({
@@ -140,17 +156,17 @@ def scrape(daftar_keyword, url_existing):
                 })
                 print(f"  ✓ Dapat [{tanggal_str[:10] if tanggal_str else 'N/A'}]: {art_data.get('title', url)[:40]}...")
 
-            print(f"--> Laporan Halaman {page}: Mengecek {len(links)} link, dapat {artikel_ekonomi_didapat} artikel ekonomi, {artikel_lama_di_halaman_ini} artikel kedaluwarsa.")
+            print(f"--> Laporan Halaman {page}: Mengecek {len(links)} link baru, dapat {artikel_ekonomi_didapat} artikel ekonomi, {artikel_lama_di_halaman_ini} artikel kedaluwarsa.")
 
             # Berhenti jika mayoritas (3 atau lebih) artikel di halaman ini sudah lama
             if artikel_lama_di_halaman_ini >= 3:
                 stop_scraping = True
-                print(f"\nBatas kedaluwarsa tercapai. Berhenti memproses Detik.")
+                print(f"\nBatas kedaluwarsa ({cutoff_date.strftime('%Y-%m-%d')}) tercapai. Berhenti memproses Detik.")
                 break
 
         except requests.exceptions.Timeout:
             print(f"\nKoneksi Timeout di halaman {page}! Menghentikan scraping Detik dengan aman.")
-            break 
+            break
         except Exception as e:
             print(f"\nGagal memproses halaman {page}: {e}")
             break
@@ -159,8 +175,8 @@ def scrape(daftar_keyword, url_existing):
             break
 
         page += 1
-        
+
         # Jeda 2 detik antar halaman
-        time.sleep(2) 
+        time.sleep(2)
 
     return hasil

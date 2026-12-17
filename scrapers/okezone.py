@@ -6,10 +6,11 @@ import trafilatura
 from bs4 import BeautifulSoup
 from datetime import datetime
 
-from utils import summarize, keyword
+from utils import summarize, keyword, get_cutoff_date
 
 # Endpoint loaddata Okezone (versi terbaru dari searchsphinx/loaddata pada OkezoneScraper)
 BASE_SEARCH_URL = "https://search.okezone.com/loaddata/article/garut"
+MAX_PAGES = 30
 
 HEADERS = {
     "User-Agent": (
@@ -77,8 +78,9 @@ def scrape(daftar_keyword, url_existing):
     visited = set()
     page = 1
     stop_scraping = False
+    cutoff_date = get_cutoff_date()
 
-    while not stop_scraping:
+    while not stop_scraping and page <= MAX_PAGES:
         print(f"Mengambil Okezone halaman {page}...")
         url_page = f"{BASE_SEARCH_URL}/{page}"
 
@@ -112,10 +114,6 @@ def scrape(daftar_keyword, url_existing):
                 if not href or "/read/" not in href:
                     continue
 
-                if href in url_existing or href in visited:
-                    continue
-                visited.add(href)
-
                 judul_awal = card.get("data-title") or a_tag.get_text(" ", strip=True)
                 published_raw = card.get("data-published", "")
                 if not published_raw:
@@ -125,16 +123,20 @@ def scrape(daftar_keyword, url_existing):
 
                 tanggal_str = parse_date_okezone(published_raw, href)
 
-                # Cek batas waktu (1 April 2026) lebih awal sebelum request halaman detail
+                # Cek batas waktu lebih awal (sebelum skip url_existing agar langsung berhenti)
                 if tanggal_str:
                     try:
                         date_obj = datetime.strptime(tanggal_str, "%Y-%m-%d")
-                        if date_obj < datetime(2026, 4, 1):
+                        if date_obj < cutoff_date:
                             stop_scraping = True
-                            print(f"\nBatas waktu (April 2026) tercapai pada artikel Okezone tgl {tanggal_str}. Selesai.")
+                            print(f"\nBatas waktu ({cutoff_date.strftime('%Y-%m-%d')}) tercapai pada artikel Okezone tgl {tanggal_str}. Selesai.")
                             break
                     except ValueError:
                         pass
+
+                if href in url_existing or href in visited:
+                    continue
+                visited.add(href)
 
                 time.sleep(1)
 

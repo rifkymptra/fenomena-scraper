@@ -3,6 +3,7 @@ import json
 import time
 from supabase import create_client, Client
 from google import genai
+from google.genai import types
 
 # --- GANTI DENGAN KREDENSIAL SUPABASE & GEMINI MILIKMU || ini untuk eksekusi manual di lokal kalo limit API Gemini habis---
 SUPABASE_URL = ""
@@ -43,10 +44,13 @@ def proses_borongan(chunk_berita, teks_keyword):
 
     try:
         response = ai_client.models.generate_content(
-            model='gemini-3.6-flash', # Gunakan model terbaru
-            contents=prompt
+            model='gemini-3.8-flash',  # Gunakan model terbaru
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+            ),
         )
-        result_text = response.text.replace("```json", "").replace("```", "").strip()
+        result_text = (response.text or "").replace("```json", "").replace("```", "").strip()
         return json.loads(result_text)
     except Exception as e:
         print(f"Error AI: {e}")

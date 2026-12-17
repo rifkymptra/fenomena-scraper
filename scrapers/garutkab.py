@@ -5,10 +5,11 @@ import requests
 import trafilatura
 from datetime import datetime
 
-from utils import summarize, keyword
+from utils import summarize, keyword, get_cutoff_date
 
 BASE_API = "https://api.garutkab.go.id/api/news"
 WEB_URL = "https://www.garutkab.go.id/berita/"
+MAX_PAGES = 30
 
 HEADERS = {
     "User-Agent": (
@@ -64,8 +65,9 @@ def scrape(daftar_keyword, url_existing):
     visited = set()
     page = 1
     stop_scraping = False
+    cutoff_date = get_cutoff_date()
 
-    while not stop_scraping:
+    while not stop_scraping and page <= MAX_PAGES:
         print(f"Mengambil Garutkab halaman {page}...")
         url_api = f"{BASE_API}?page={page}"
 
@@ -88,23 +90,22 @@ def scrape(daftar_keyword, url_existing):
                     continue
 
                 href = f"{WEB_URL}{slug}"
+                tanggal_str = parse_date(item.get("created", ""))
+
+                # Cek batas waktu lebih awal (sebelum skip url_existing agar langsung berhenti)
+                if tanggal_str:
+                    try:
+                        date_obj = datetime.strptime(tanggal_str, "%Y-%m-%d")
+                        if date_obj < cutoff_date:
+                            stop_scraping = True
+                            print(f"\nBatas waktu ({cutoff_date.strftime('%Y-%m-%d')}) tercapai pada artikel tgl {tanggal_str}. Selesai.")
+                            break
+                    except ValueError:
+                        pass
 
                 if href in url_existing or href in visited:
                     continue
                 visited.add(href)
-
-                tanggal_str = parse_date(item.get("created", ""))
-
-                # Cek batas waktu (1 April 2026) lebih awal dari metadata API
-                if tanggal_str:
-                    try:
-                        date_obj = datetime.strptime(tanggal_str, "%Y-%m-%d")
-                        if date_obj < datetime(2026, 4, 1):
-                            stop_scraping = True
-                            print(f"\nBatas waktu (April 2026) tercapai pada artikel tgl {tanggal_str}. Selesai.")
-                            break
-                    except ValueError:
-                        pass
 
                 downloaded = trafilatura.fetch_url(href)
                 if downloaded is None:
@@ -132,9 +133,9 @@ def scrape(daftar_keyword, url_existing):
                     if tanggal_str:
                         try:
                             date_obj = datetime.strptime(tanggal_str[:10], "%Y-%m-%d")
-                            if date_obj < datetime(2026, 4, 1):
+                            if date_obj < cutoff_date:
                                 stop_scraping = True
-                                print(f"\nBatas waktu (April 2026) tercapai pada artikel tgl {tanggal_str}. Selesai.")
+                                print(f"\nBatas waktu ({cutoff_date.strftime('%Y-%m-%d')}) tercapai pada artikel tgl {tanggal_str}. Selesai.")
                                 break
                         except ValueError:
                             pass

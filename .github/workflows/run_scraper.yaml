@@ -5,11 +5,17 @@ on:
     # Berjalan setiap hari pada jam 00:00 UTC (jam 07:00 pagi WIB)
     - cron: '0 0 * * *'
   # Memungkinkan kita memicu script secara manual lewat tombol di web GitHub
-  workflow_dispatch: 
+  workflow_dispatch:
+    inputs:
+      lookback_days:
+        description: 'Jumlah hari ke belakang untuk scraping (default: 14)'
+        required: false
+        default: '14'
 
 jobs:
   scrape-dan-simpan:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
     - name: Checkout repository
@@ -18,7 +24,7 @@ jobs:
     - name: Setup Python
       uses: actions/setup-python@v5
       with:
-        python-version: '3.10' 
+        python-version: '3.10'
         cache: 'pip' # Mempercepat proses install library
 
     - name: Install dependencies
@@ -32,4 +38,5 @@ jobs:
         SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
         SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
         GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        SCRAPE_LOOKBACK_DAYS: ${{ github.event.inputs.lookback_days || '14' }}
       run: python scraper.py
